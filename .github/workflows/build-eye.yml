@@ -10,7 +10,7 @@ on:
       - 'media_f647b8df.mp3'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -41,10 +41,14 @@ jobs:
           }
           if ($process.ExitCode -ne 0) { throw "Rendering smoke test failed: $($process.ExitCode)" }
           Write-Host 'PASS: 12 non-black frames presented by the packaged application'
-      - name: Upload executable
-        uses: actions/upload-artifact@v4
-        with:
-          name: Eye-Windows-x64
-          path: dist/Eye.exe
-          if-no-files-found: error
-          retention-days: 30
+      - name: Publish standalone EXE to GitHub Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_TAG: build-${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          $sha256 = (Get-FileHash 'dist/Eye.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $notes = "Windows x64 standalone executable. No Python installation required. Rendering smoke test passed (12 non-black frames). SHA256: $sha256"
+          gh release create $env:BUILD_TAG 'dist/Eye.exe' --target $env:GITHUB_SHA --title "Eye - $env:BUILD_TAG" --notes $notes --latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
