@@ -5,6 +5,8 @@ import math as m
 import os
 import random
 import threading
+import sys
+import traceback
 import time
 import tkinter as tk
 import tkinter.font as tkf
@@ -14,6 +16,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
 
 SIZE = 7
 FPS = 60
+SMOKE_TEST = '--smoke-test' in sys.argv
+smoke_frames = 0
+smoke_ok = False
+render_error = None
 
 rng = random.Random()
 
@@ -732,8 +738,6 @@ def rebuild_viewport(new_w, new_h):
     sub_static_ch = static_ch[r0:r1, c0:c1].copy()
 
     eye_buf = np.empty((eye_h, eye_w, 3), dtype=np.uint8)
-    b0 = Image.core.new_block("RGB", (eye_w, eye_h))
-    b1 = Image.core.new_block("RGB", (eye_w, eye_h))
 
     return {
         "GEN": vp_gen[0],
@@ -764,9 +768,6 @@ def rebuild_viewport(new_w, new_h):
         "SPHERE_LIGHT": base_sphere_light,
         "eye_buf": eye_buf,
         "eye_5d": eye_buf.reshape(b_rows, CH, b_cols, CW, 3),
-        "blocks": [b0, b1],
-        "wrapped": [Image.Image()._new(b0), Image.Image()._new(b1)],
-        "buf_idx": 0,
     }
 
 
@@ -950,13 +951,12 @@ def render(t, dt):
         out=VP["eye_5d"],
     )
 
-    idx = VP["buf_idx"]
     ew, eh = VP["EYE_W"], VP["EYE_H"]
-    img_update = Image.frombuffer("RGB", (ew, eh), VP["eye_buf"], "raw", "RGB", 0, 1)
-    img_update.im.convert_into(VP["blocks"][idx])
+    # Use the public Pillow API and publish an independent, immutable frame.
+    img_update = Image.frombytes("RGB", (ew, eh), VP["eye_buf"].tobytes())
     with frame_lock:
         ready_frame[0] = (
-            VP["wrapped"][idx],
+            img_update,
             VP["GEN"],
             VP["EYE_X"],
             VP["EYE_Y"],
@@ -964,7 +964,6 @@ def render(t, dt):
             eh,
             VP["BG_PIL"],
         )
-    VP["buf_idx"] = 1 - idx
 
 
 def force_blink(_=None):
@@ -977,6 +976,14 @@ root.bind("R", force_blink)
 
 
 def animation_worker():
+    global render_error
+    try:
+        _animation_loop()
+    except Exception:
+        render_error = traceback.format_exc()
+
+
+def _animation_loop():
     state["t0"] = time.perf_counter()
     state["last"] = 0.0
     target_dt = 1.0 / FPS
@@ -1022,8 +1029,20 @@ disp_fps_frames = [0]
 
 
 def tick():
-    global bg_photo, eye_photo
+    global bg_photo, eye_photo, smoke_frames, smoke_ok
     if stop_event.is_set():
+        return
+    if render_error is not None:
+        if SMOKE_TEST:
+            cleanup()
+        else:
+            root.title("Render error - see Eye-render-error.txt in your temporary folder")
+            try:
+                import tempfile
+                with open(os.path.join(tempfile.gettempdir(), "Eye-render-error.txt"), "w", encoding="utf-8") as log:
+                    log.write(render_error)
+            except OSError:
+                pass
         return
     try:
         mouse_pos[0] = cv.winfo_pointerx() - cv.winfo_rootx()
@@ -1046,6 +1065,12 @@ def tick():
                 cv.coords(eye_img_id, ex, ey)
             eye_photo.paste(frm)
             disp_fps_frames[0] += 1
+            if SMOKE_TEST and frm.getbbox() is not None:
+                smoke_frames += 1
+                if smoke_frames >= 12:
+                    smoke_ok = True
+                    cleanup()
+                    return
 
         now = time.perf_counter()
         if now - disp_fps_t0[0] >= 0.5:
@@ -1062,5 +1087,9 @@ def tick():
 
 
 root.after(2, tick)
+if SMOKE_TEST:
+    root.after(20000, cleanup)
 root.mainloop()
 stop_event.set()
+if SMOKE_TEST:
+    sys.exit(0 if smoke_ok else 1)

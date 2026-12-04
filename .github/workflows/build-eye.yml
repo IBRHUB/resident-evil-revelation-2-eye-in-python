@@ -31,6 +31,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path 'dist/Eye.exe')) { throw 'Eye.exe missing' }
           Get-FileHash 'dist/Eye.exe' -Algorithm SHA256
+      - name: Smoke test packaged executable (12 rendered frames)
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath (Resolve-Path 'dist/Eye.exe').Path -ArgumentList '--smoke-test' -PassThru
+          if (!$process.WaitForExit(60000)) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            throw 'Eye.exe failed to complete the rendering smoke test'
+          }
+          if ($process.ExitCode -ne 0) { throw "Rendering smoke test failed: $($process.ExitCode)" }
+          Write-Host 'PASS: 12 non-black frames presented by the packaged application'
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
